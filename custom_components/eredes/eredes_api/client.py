@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import json
 import logging
 import re
@@ -141,6 +140,9 @@ class ERedesClient:
         data to fetch. E-Redes rejects a bad token immediately (401/403); for
         an accepted token it goes on to its data backend, which can take over a
         minute, so no answer within ``timeout`` means the token was accepted.
+        A 4xx other than 401/403 also counts as accepted: it means the request
+        got past authentication and the parameters were rejected, and failing
+        here would refuse a token that works.
 
         Raises:
             ERedesAuthenticationError: E-Redes rejected the token.
@@ -161,15 +163,23 @@ class ERedesClient:
             raise ERedesConnectionError(f"Failed to reach E-Redes: {ex}") from ex
         if status in (401, 403):
             raise ERedesAuthenticationError("Token rejected by E-Redes")
-        if status != 200:
-            raise ERedesConnectionError(f"Unexpected status {status} from E-Redes")
+        if status == 200:
+            return
+        if 400 <= status < 500:
+            # E-Redes answered the request itself, so authentication had already
+            # passed and only the parameters (the reversed range) were refused.
+            _LOGGER.debug(
+                "E-Redes accepted the token and rejected the probe: %s", status
+            )
+            return
+        raise ERedesConnectionError(f"Unexpected status {status} from E-Redes")
 
     def token_claims(self) -> dict[str, Any] | None:
         """Decode the aat JWT payload without verifying its signature.
 
-        Used for a cheap local check (issuer, expiry) before trusting a renewed
-        token; E-Redes still verifies it on the first API call. Returns None
-        when the value is not a JWT.
+        Used for a cheap local check (expiry, and logging the issuer) before
+        trusting a renewed token; E-Redes still verifies it on the first API
+        call. Returns None when the value is not a JWT.
         """
         parts = self._aat_token.split(".")
         if len(parts) != 3:
@@ -177,7 +187,8 @@ class ERedesClient:
         try:
             payload = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
             claims = json.loads(payload)
-        except ValueError, binascii.Error:
+        # binascii.Error (bad base64) and json.JSONDecodeError are ValueErrors.
+        except ValueError:
             return None
         return claims if isinstance(claims, dict) else None
 

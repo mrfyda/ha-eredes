@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
@@ -245,6 +246,36 @@ async def test_reauth_valid_token_uses_quick_check(
     mock_validate_token.assert_not_awaited()
 
 
+async def test_reauth_accepts_token_with_unverified_issuer(
+    hass: HomeAssistant,
+    mock_setup_entry: AsyncMock,  # noqa: ARG001
+    mock_config_entry_data: dict,
+    mock_check_token: AsyncMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The issuer is logged, not enforced: the aat is minted by Microsoft Entra.
+
+    An Entra token usually carries a login.microsoftonline.com issuer, so an
+    equality check against the issuer E-Redes was once observed to use could
+    reject a perfectly good token. ERedesClient.check_token is what proves it.
+    """
+    entry = await _add_entry(hass, mock_config_entry_data)
+    result = await entry.start_reauth_flow(hass)
+    token = _fresh_token(iss="https://login.microsoftonline.com/tenant/v2.0")
+
+    with caplog.at_level(logging.DEBUG, logger="custom_components.eredes.config_flow"):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_ACCESS_TOKEN: token}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_ACCESS_TOKEN] == token
+    mock_check_token.assert_awaited_once_with(mock_config_entry_data[CONF_CPE])
+    assert "unexpected issuer" in caplog.text
+
+
 @pytest.mark.parametrize(
     "token",
     [
@@ -253,7 +284,6 @@ async def test_reauth_valid_token_uses_quick_check(
         pytest.param(
             _fresh_token(exp=int(time.time()) + 30), id="expires_within_margin"
         ),
-        pytest.param(_fresh_token(iss="someone-else"), id="wrong_issuer"),
         pytest.param(_jwt(iss="msauth-jwt"), id="no_expiry"),
     ],
 )
@@ -264,7 +294,7 @@ async def test_reauth_rejects_unusable_token_without_network(
     mock_check_token: AsyncMock,
     token: str,
 ) -> None:
-    """Malformed, expired or foreign tokens are rejected before any request."""
+    """Malformed or expired tokens are rejected before any request."""
     entry = await _add_entry(hass, mock_config_entry_data)
     result = await entry.start_reauth_flow(hass)
 

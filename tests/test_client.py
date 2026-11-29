@@ -152,6 +152,19 @@ async def test_check_token_accepted_on_200() -> None:
     assert body["start_date"] > body["end_date"]  # reversed range: no data to fetch
 
 
+@pytest.mark.parametrize("status", [400, 422])
+async def test_check_token_accepted_when_eredes_refuses_the_range(status: int) -> None:
+    """A 4xx about the request body means the token itself was accepted.
+
+    The probe's reversed range can be rejected before the data backend is
+    reached; E-Redes only answers at all once authentication has passed, so this
+    must not be reported as a connection failure.
+    """
+    await ERedesClient(_session_answering(status), "aat=token").check_token(
+        "PT0000000000000000XX"
+    )
+
+
 async def test_check_token_accepted_when_eredes_keeps_working() -> None:
     """No answer within the timeout means the token passed authentication."""
     client = ERedesClient(_session_answering(200, delay=1), "aat=token")

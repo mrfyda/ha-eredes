@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 import voluptuous as vol
@@ -15,6 +14,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from .const import (
     BASE_URL,
@@ -137,14 +137,16 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             assert entry is not None
 
+            cpe_changed = user_input[CONF_CPE] != entry.data[CONF_CPE]
+
             # If CPE changed, check for duplicates
-            if user_input[CONF_CPE] != entry.data[CONF_CPE]:
+            if cpe_changed:
                 await self.async_set_unique_id(user_input[CONF_CPE])
                 self._abort_if_unique_id_configured()
 
             # A new CPE needs the full check against E-Redes; a token renewal
             # for the same CPE only needs the local check.
-            if user_input[CONF_CPE] != entry.data[CONF_CPE]:
+            if cpe_changed:
                 error = await self._test_credentials(
                     user_input[CONF_ACCESS_TOKEN], user_input[CONF_CPE]
                 )
@@ -186,20 +188,27 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
 
         E-Redes' data endpoint takes over a minute to answer an accepted token,
         which made token renewal slow; the reload after saving also did a full
-        fetch while the flow waited. Instead: check the aat JWT's issuer and
-        expiry locally, then ask E-Redes whether it accepts the token with a
-        request that fetches no data and a short timeout (see
-        ERedesClient.check_token).
+        fetch while the flow waited. Instead: check that the aat decodes as a
+        JWT and does not expire within the margin, then ask E-Redes whether it
+        accepts the token with a request that fetches no data and a short
+        timeout (see ERedesClient.check_token).
 
         Returns an error key if the token is not usable, None otherwise.
         """
         client = ERedesClient(async_get_clientsession(self.hass), access_token)
         claims = client.token_claims()
-        if claims is None or claims.get("iss") != TOKEN_ISSUER:
+        if claims is None:
             return "invalid_auth"
+        # The issuer is only logged, never enforced: we cannot know offline what
+        # E-Redes puts there (the aat comes from Microsoft Entra), and rejecting
+        # on a wrong guess would fail every renewal. check_token below is what
+        # proves the token; this only helps when diagnosing an unexpected token.
+        issuer = claims.get("iss")
+        if issuer != TOKEN_ISSUER:
+            _LOGGER.debug("Renewed token carries an unexpected issuer: %s", issuer)
         exp = claims.get("exp")
         if not isinstance(exp, int | float) or exp <= (
-            time.time() + TOKEN_EXPIRY_MARGIN_SECONDS
+            dt_util.utcnow().timestamp() + TOKEN_EXPIRY_MARGIN_SECONDS
         ):
             return "invalid_auth"
         try:
