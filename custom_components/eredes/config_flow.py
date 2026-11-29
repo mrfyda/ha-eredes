@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import probatio
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -16,6 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from .const import (
     BASE_URL,
@@ -37,16 +39,18 @@ from .const import (
     VAT_AUTO,
     VAT_FULL,
     VAT_NONE,
+    TOKEN_EXPIRY_MARGIN_SECONDS,
+    TOKEN_ISSUER,
 )
 from .eredes_api import ERedesAuthenticationError, ERedesClient, ERedesConnectionError
 from .tariff_tf import CYCLES
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_ACCESS_TOKEN): str,
-        vol.Required(CONF_CPE): str,
+        probatio.Required(CONF_ACCESS_TOKEN): str,
+        probatio.Required(CONF_CPE): str,
     }
 )
 
@@ -107,7 +111,8 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             assert self._reauth_entry is not None
 
-            error = await self._test_credentials(
+            # The CPE is already known to be valid: only the token changes.
+            error = await self._check_renewed_token(
                 user_input[CONF_ACCESS_TOKEN], self._reauth_entry.data[CONF_CPE]
             )
 
@@ -122,14 +127,16 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_ACCESS_TOKEN: user_input[CONF_ACCESS_TOKEN],
                     },
                 )
-                await self.hass.config_entries.async_reload(self._reauth_entry.entry_id)
+                self.hass.config_entries.async_schedule_reload(
+                    self._reauth_entry.entry_id
+                )
                 return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(CONF_ACCESS_TOKEN): str,
+                    probatio.Required(CONF_ACCESS_TOKEN): str,
                 }
             ),
             errors=errors,
@@ -149,15 +156,23 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             assert entry is not None
 
+            cpe_changed = user_input[CONF_CPE] != entry.data[CONF_CPE]
+
             # If CPE changed, check for duplicates
-            if user_input[CONF_CPE] != entry.data[CONF_CPE]:
+            if cpe_changed:
                 await self.async_set_unique_id(user_input[CONF_CPE])
                 self._abort_if_unique_id_configured()
 
-            # Test credentials
-            error = await self._test_credentials(
-                user_input[CONF_ACCESS_TOKEN], user_input[CONF_CPE]
-            )
+            # A new CPE needs the full check against E-Redes; a token renewal
+            # for the same CPE only needs the local check.
+            if cpe_changed:
+                error = await self._test_credentials(
+                    user_input[CONF_ACCESS_TOKEN], user_input[CONF_CPE]
+                )
+            else:
+                error = await self._check_renewed_token(
+                    user_input[CONF_ACCESS_TOKEN], user_input[CONF_CPE]
+                )
 
             if error:
                 errors["base"] = error
@@ -167,18 +182,18 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
                     title=f"E-REDES ({user_input[CONF_CPE][-8:]})",
                     data=user_input,
                 )
-                await self.hass.config_entries.async_reload(entry.entry_id)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
                 return self.async_abort(reason="reconfigure_successful")
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(
+                    probatio.Required(
                         CONF_ACCESS_TOKEN,
                         default=entry.data.get(CONF_ACCESS_TOKEN) if entry else "",
                     ): str,
-                    vol.Required(
+                    probatio.Required(
                         CONF_CPE,
                         default=entry.data.get(CONF_CPE) if entry else "",
                     ): str,
@@ -186,6 +201,35 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
+
+    async def _check_renewed_token(self, access_token: str, cpe: str) -> str | None:
+        """Check a renewed token quickly.
+
+        E-Redes' data endpoint takes over a minute to answer an accepted token,
+        which made token renewal slow; the reload after saving also did a full
+        fetch while the flow waited. Instead: check the aat JWT's issuer and
+        expiry locally, then ask E-Redes whether it accepts the token with a
+        request that fetches no data and a short timeout (see
+        ERedesClient.check_token).
+
+        Returns an error key if the token is not usable, None otherwise.
+        """
+        client = ERedesClient(async_get_clientsession(self.hass), access_token)
+        claims = client.token_claims()
+        if claims is None or claims.get("iss") != TOKEN_ISSUER:
+            return "invalid_auth"
+        exp = claims.get("exp")
+        if not isinstance(exp, int | float) or exp <= (
+            dt_util.utcnow().timestamp() + TOKEN_EXPIRY_MARGIN_SECONDS
+        ):
+            return "invalid_auth"
+        try:
+            await client.check_token(cpe)
+        except ERedesAuthenticationError:
+            return "invalid_auth"
+        except ERedesConnectionError:
+            return "cannot_connect"
+        return None
 
     async def _test_credentials(self, access_token: str, cpe: str) -> str | None:
         """Test if the credentials are valid.
