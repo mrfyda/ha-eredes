@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-import voluptuous as vol
+import probatio
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -28,10 +28,10 @@ from .eredes_api import ERedesAuthenticationError, ERedesClient, ERedesConnectio
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_ACCESS_TOKEN): str,
-        vol.Required(CONF_CPE): str,
+        probatio.Required(CONF_ACCESS_TOKEN): str,
+        probatio.Required(CONF_CPE): str,
     }
 )
 
@@ -115,9 +115,9 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(CONF_ACCESS_TOKEN): str,
+                    probatio.Required(CONF_ACCESS_TOKEN): str,
                 }
             ),
             errors=errors,
@@ -168,13 +168,13 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(
+                    probatio.Required(
                         CONF_ACCESS_TOKEN,
                         default=entry.data.get(CONF_ACCESS_TOKEN) if entry else "",
                     ): str,
-                    vol.Required(
+                    probatio.Required(
                         CONF_CPE,
                         default=entry.data.get(CONF_CPE) if entry else "",
                     ): str,
