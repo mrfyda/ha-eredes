@@ -188,24 +188,17 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
 
         E-Redes' data endpoint takes over a minute to answer an accepted token,
         which made token renewal slow; the reload after saving also did a full
-        fetch while the flow waited. Instead: check that the aat decodes as a
-        JWT and does not expire within the margin, then ask E-Redes whether it
-        accepts the token with a request that fetches no data and a short
-        timeout (see ERedesClient.check_token).
+        fetch while the flow waited. Instead: check the aat JWT's issuer and
+        expiry locally, then ask E-Redes whether it accepts the token with a
+        request that fetches no data and a short timeout (see
+        ERedesClient.check_token).
 
         Returns an error key if the token is not usable, None otherwise.
         """
         client = ERedesClient(async_get_clientsession(self.hass), access_token)
         claims = client.token_claims()
-        if claims is None:
+        if claims is None or claims.get("iss") != TOKEN_ISSUER:
             return "invalid_auth"
-        # The issuer is only logged, never enforced: we cannot know offline what
-        # E-Redes puts there (the aat comes from Microsoft Entra), and rejecting
-        # on a wrong guess would fail every renewal. check_token below is what
-        # proves the token; this only helps when diagnosing an unexpected token.
-        issuer = claims.get("iss")
-        if issuer != TOKEN_ISSUER:
-            _LOGGER.debug("Renewed token carries an unexpected issuer: %s", issuer)
         exp = claims.get("exp")
         if not isinstance(exp, int | float) or exp <= (
             dt_util.utcnow().timestamp() + TOKEN_EXPIRY_MARGIN_SECONDS

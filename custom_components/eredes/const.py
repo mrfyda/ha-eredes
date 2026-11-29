@@ -31,10 +31,9 @@ SENSOR_POWER: Final = "power"
 # asks E-Redes about the token separately.
 TOKEN_EXPIRY_MARGIN_SECONDS: Final = 60
 
-# Issuer seen on a live aat (docs/adr/0001-manual-token-paste-auth.md). Logged at
-# debug when a renewed token carries a different one, but deliberately not
-# enforced: the aat is minted by Microsoft Entra, whose tokens usually carry a
-# login.microsoftonline.com issuer URL, and no offline check can tell which value
-# E-Redes actually issues. Rejecting on that guess could refuse every valid
-# token; check_token() is what proves the token instead.
+# The aat is minted by E-Redes' own auth service, not Microsoft Entra: a freshly
+# pasted token decodes with `iss: msauth-jwt` and `roles: [RESIDENTIAL]`
+# (docs/adr/0001-manual-token-paste-auth.md). A renewed token carries the same
+# claim, so a mismatch means the pasted value is not an aat at all and can be
+# rejected without asking E-Redes.
 TOKEN_ISSUER: Final = "msauth-jwt"
