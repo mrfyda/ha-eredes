@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import CONF_ACCESS_TOKEN, CONF_CPE, DEFAULT_SCAN_INTERVAL, DOMAIN
 from .eredes_api import (
+    LISBON,
     ConsumptionData,
     ERedesAuthenticationError,
     ERedesClient,
@@ -76,10 +77,16 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
     async def _async_update_data(self) -> ERedesCoordinatorData:
         """Fetch data from E-REDES."""
         try:
-            # Fetch yesterday's data (E-REDES data is delayed ~24h)
-            now = datetime.now()
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            yesterday_start = today_start - timedelta(days=1)
+            # Fetch yesterday's data (E-REDES data is delayed ~24h).
+            # Resolve calendar days in Europe/Lisbon because the API speaks
+            # Lisbon wall-clock time (docs/adr/0004).
+            now = datetime.now(LISBON)
+            today_date = now.date()
+            yesterday_date = today_date - timedelta(days=1)
+            yesterday_start = datetime(
+                yesterday_date.year, yesterday_date.month, yesterday_date.day
+            )
+            today_start = datetime(today_date.year, today_date.month, today_date.day)
 
             consumption = await self._client.get_consumption(
                 self._cpe,
@@ -87,8 +94,10 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
                 today_start,
             )
 
-            # Sum yesterday's consumption
-            today_kwh = consumption.total_kwh
+            # Sum only yesterday's Lisbon-day readings: edm/get treats end_date
+            # inclusively and can also return readings already published for today.
+            yesterday_readings = consumption.get_readings_for_date(yesterday_date)
+            today_kwh = sum(r.value_kwh for r in yesterday_readings)
 
             # Get the most recent reading for current power estimate
             last_reading = consumption.readings[-1] if consumption.readings else None
@@ -99,8 +108,10 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
                 current_power_w = last_reading.value_kwh * 4 * 1000
 
             _LOGGER.debug(
-                "Fetched %d readings, today: %.3f kWh, power: %.0f W",
+                "Fetched %d readings (%d for %s), yesterday: %.3f kWh, power: %.0f W",
                 len(consumption.readings),
+                len(yesterday_readings),
+                yesterday_date.isoformat(),
                 today_kwh,
                 current_power_w,
             )

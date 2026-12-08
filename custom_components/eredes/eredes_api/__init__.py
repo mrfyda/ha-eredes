@@ -6,9 +6,10 @@ from .exceptions import (
     ERedesConnectionError,
     ERedesError,
 )
-from .models import ConsumptionData, ConsumptionReading
+from .models import LISBON, ConsumptionData, ConsumptionReading
 
 __all__ = [
+    "LISBON",
     "ConsumptionData",
     "ConsumptionReading",
     "ERedesAuthenticationError",

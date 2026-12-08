@@ -10,12 +10,11 @@ import re
 from datetime import UTC, datetime
 from http.cookies import SimpleCookie
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo
 
 import aiohttp
 
 from .exceptions import ERedesAuthenticationError, ERedesConnectionError, ERedesError
-from .models import ConsumptionData, ConsumptionReading
+from .models import LISBON, ConsumptionData, ConsumptionReading
 
 if TYPE_CHECKING:
     from aiohttp import ClientSession
@@ -28,9 +27,6 @@ TOKEN_CHECK_TIMEOUT_SECONDS = 5
 
 BASE_URL = "https://balcaodigital.e-redes.pt"
 API_URL = f"{BASE_URL}/ms/reading/data-usage/edm/get"
-
-# Load-curve timestamps are Lisbon wall-clock time despite their ``Z`` suffix.
-LISBON = ZoneInfo("Europe/Lisbon")
 
 
 def _to_utc_series(timestamps: list[datetime]) -> list[datetime]:

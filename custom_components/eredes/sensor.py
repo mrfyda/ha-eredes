@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
@@ -18,6 +18,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, SENSOR_ENERGY, SENSOR_POWER
 from .coordinator import ERedesCoordinator, ERedesCoordinatorData
+from .eredes_api import LISBON
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -104,11 +105,20 @@ class ERedesSensor(CoordinatorEntity[ERedesCoordinator], SensorEntity):
 
     @property
     def last_reset(self) -> datetime | None:
-        """Return the last reset time (start of yesterday for energy sensor)."""
+        """Return the last reset time (start of yesterday in Europe/Lisbon)."""
         if self.entity_description.key == SENSOR_ENERGY:
-            now = datetime.now(UTC)
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            return today_start - timedelta(days=1)
+            ref = (
+                self.coordinator.data.last_update
+                if self.coordinator.data is not None
+                else datetime.now(LISBON)
+            )
+            ref_date = (
+                ref.astimezone(LISBON).date() if ref.tzinfo is not None else ref.date()
+            )
+            yesterday = ref_date - timedelta(days=1)
+            return datetime(
+                yesterday.year, yesterday.month, yesterday.day, tzinfo=LISBON
+            )
         return None
 
     @property
