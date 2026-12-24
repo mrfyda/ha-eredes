@@ -1,6 +1,6 @@
 [project]
 name = "ha-eredes"
-version = "1.0.0"
+version = "1.0.1"
 description = "E-REDES integration for Home Assistant"
 readme = "README.md"
 license = {text = "MIT"}
