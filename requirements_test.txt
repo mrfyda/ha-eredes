@@ -13,5 +13,5 @@ pytest-homeassistant-custom-component>=0.13.375
 habluetooth<10
 
 # Linting and type checking — not part of the HA test snapshot, so ours to bump.
-ruff>=0.17.6
-mypy>=2.4.1
+ruff>=0.17.8
+mypy>=2.5.0
