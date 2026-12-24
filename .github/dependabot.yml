@@ -29,3 +29,5 @@ updates:
       - dependency-name: "pytest-asyncio"
       - dependency-name: "pytest-cov"
       - dependency-name: "coverage"
+      # Capped in requirements_test.txt for the same test stack.
+      - dependency-name: "habluetooth"
