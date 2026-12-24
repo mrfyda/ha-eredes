@@ -8,6 +8,10 @@
 # stack to a newer HA version. (See the Dependabot ignore list in dependabot.yml.)
 pytest-homeassistant-custom-component>=0.13.375
 
+# Not pinned by the package above, whose fixtures patch habluetooth.util.recover_adapter,
+# removed in habluetooth 10. Drop this cap once the fixtures support it.
+habluetooth<10
+
 # Linting and type checking — not part of the HA test snapshot, so ours to bump.
 ruff>=0.17.6
 mypy>=2.4.1

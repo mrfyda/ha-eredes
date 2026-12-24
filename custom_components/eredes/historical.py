@@ -17,6 +17,7 @@ from homeassistant.components.recorder.statistics import (
     get_last_statistics,
 )
 from homeassistant.const import UnitOfEnergy
+from homeassistant.util.unit_conversion import EnergyConverter
 
 from .const import DOMAIN
 
@@ -61,6 +62,18 @@ async def async_import_historical_data(
     stat_id = statistic_id(coordinator.cpe)
     _LOGGER.debug("Historical import starting for %s", stat_id)
 
+    # The Energy Dashboard only offers statistics whose unit_class is "energy".
+    metadata = StatisticMetaData(
+        has_mean=False,
+        has_sum=True,
+        mean_type=StatisticMeanType.NONE,
+        name=f"E-REDES Energy ({coordinator.cpe[-8:]})",
+        source=DOMAIN,
+        statistic_id=stat_id,
+        unit_class=EnergyConverter.UNIT_CLASS,
+        unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+
     # Resume from the last imported hour when we already have statistics;
     # otherwise import the full history window.
     last_stats = await get_instance(hass).async_add_executor_job(
@@ -76,6 +89,9 @@ async def async_import_historical_data(
     initial_sum = 0.0
     after: datetime | None = None
     if last_stats and stat_id in last_stats:
+        # Metadata is only written on import, and there may be no new readings.
+        async_add_external_statistics(hass, metadata, [])
+
         last_row = last_stats[stat_id][0]
         # get_last_statistics returns start as a UTC epoch; read it back in UTC
         # so it lines up with the UTC hour buckets we store.
@@ -141,17 +157,6 @@ async def async_import_historical_data(
     if not statistics:
         _LOGGER.debug("No statistics generated from %d readings", len(all_readings))
         return
-
-    metadata = StatisticMetaData(
-        has_mean=False,
-        has_sum=True,
-        mean_type=StatisticMeanType.NONE,
-        name=f"E-REDES Energy ({coordinator.cpe[-8:]})",
-        source=DOMAIN,
-        statistic_id=stat_id,
-        unit_class=None,
-        unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-    )
 
     try:
         async_add_external_statistics(hass, metadata, statistics)
