@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
-from .const import CONF_ACCESS_TOKEN, CONF_CPE, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .const import CONF_ACCESS_TOKEN, CONF_CPE, DOMAIN, TOKEN_EXPIRY_MARGIN_SECONDS
 from .eredes_api import (
     ConsumptionData,
     ERedesAuthenticationError,
@@ -19,14 +21,16 @@ from .eredes_api import (
     ERedesConnectionError,
     ERedesError,
 )
+from .eredes_api.models import ConsumptionReading
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
-    from .eredes_api.models import ConsumptionReading
 
 _LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
 
 
 @dataclass
@@ -38,6 +42,7 @@ class ERedesCoordinatorData:
     current_power_w: float
     last_reading: ConsumptionReading | None
     last_update: datetime
+    data_day: date | None
 
 
 class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
@@ -51,13 +56,18 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
+            update_interval=None,
         )
         self.config_entry = entry
         self._cpe: str = entry.data[CONF_CPE]
 
         session = async_get_clientsession(hass)
         self._client = ERedesClient(session, str(entry.data[CONF_ACCESS_TOKEN]))
+        self._store = Store[dict[str, Any]](
+            hass,
+            STORAGE_VERSION,
+            f"{DOMAIN}.{entry.entry_id}",
+        )
 
     @property
     def cpe(self) -> str:
@@ -72,6 +82,82 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
     def update_access_token(self, access_token: str) -> None:
         """Update the access token in the client."""
         self._client.update_access_token(access_token)
+
+    @property
+    def token_expires_at(self) -> datetime | None:
+        """Return the token expiry from the JWT, if it carries one."""
+        claims = self._client.token_claims()
+        if claims is None:
+            return None
+        exp = claims.get("exp")
+        if not isinstance(exp, int | float):
+            return None
+        return datetime.fromtimestamp(exp, tz=UTC)
+
+    @property
+    def token_expired(self) -> bool:
+        """Whether the token is expired locally (without calling E-REDES)."""
+        expires = self.token_expires_at
+        if expires is None:
+            return False
+        return expires <= dt_util.utcnow() + timedelta(
+            seconds=TOKEN_EXPIRY_MARGIN_SECONDS
+        )
+
+    async def async_restore_last_data(self) -> None:
+        """Restore the last successful fetch from local storage."""
+        raw = await self._store.async_load()
+        if not raw:
+            return
+        try:
+            self.data = self._deserialize_data(raw)
+        except KeyError, TypeError, ValueError:
+            _LOGGER.warning("Could not restore stored E-REDES data", exc_info=True)
+
+    @staticmethod
+    def _serialize_data(data: ERedesCoordinatorData) -> dict[str, Any]:
+        last_reading = data.last_reading
+        return {
+            "today_kwh": data.today_kwh,
+            "current_power_w": data.current_power_w,
+            "last_update": data.last_update.isoformat(),
+            "data_day": data.data_day.isoformat() if data.data_day else None,
+            "last_reading": (
+                {
+                    "timestamp": last_reading.timestamp.isoformat(),
+                    "value_wh": last_reading.value_wh,
+                }
+                if last_reading
+                else None
+            ),
+        }
+
+    @staticmethod
+    def _deserialize_data(raw: dict[str, Any]) -> ERedesCoordinatorData:
+        raw_reading = raw.get("last_reading")
+        last_reading = (
+            ConsumptionReading(
+                timestamp=datetime.fromisoformat(raw_reading["timestamp"]),
+                value_wh=float(raw_reading["value_wh"]),
+            )
+            if raw_reading
+            else None
+        )
+        raw_day = raw.get("data_day")
+        return ERedesCoordinatorData(
+            consumption=None,
+            today_kwh=float(raw["today_kwh"]),
+            current_power_w=float(raw["current_power_w"]),
+            last_reading=last_reading,
+            last_update=datetime.fromisoformat(raw["last_update"]),
+            data_day=date.fromisoformat(raw_day) if raw_day else None,
+        )
+
+    async def _async_save_data(self, data: ERedesCoordinatorData) -> None:
+        try:
+            await self._store.async_save(self._serialize_data(data))
+        except Exception:
+            _LOGGER.exception("Failed to store last E-REDES data")
 
     async def _async_update_data(self) -> ERedesCoordinatorData:
         """Fetch data from E-REDES."""
@@ -105,13 +191,16 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
                 current_power_w,
             )
 
-            return ERedesCoordinatorData(
+            data = ERedesCoordinatorData(
                 consumption=consumption,
                 today_kwh=today_kwh,
                 current_power_w=current_power_w,
                 last_reading=last_reading,
                 last_update=now,
+                data_day=yesterday_start.date(),
             )
+            await self._async_save_data(data)
+            return data
 
         except ERedesAuthenticationError as err:
             raise ConfigEntryAuthFailed(
