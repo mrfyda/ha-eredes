@@ -11,7 +11,7 @@ A Home Assistant custom integration to fetch energy consumption data from [E-RED
 - Fetches 15-minute interval energy consumption data
 - Imports up to 1 year of historical data
 - Compatible with Home Assistant's Energy Dashboard
-- Automatic re-authentication flow when token expires
+- Fetches on setup, restart, and token renewal; prompts when stored data is over 7 days old
 - Multi-language support (English, Portuguese)
 
 ## Sensors
@@ -22,8 +22,8 @@ in `...MY`:
 
 | Sensor | Example entity ID | Description | Unit |
 |--------|-------------------|-------------|------|
-| Daily Energy | `sensor.e_redes_meter_my_daily_energy` | Total consumption for the most recent complete day. Because E-REDES publishes data with a ~24h delay, this reflects **yesterday's** total. This entity also carries the imported long-term statistics used by the Energy Dashboard. | kWh |
-| Power | `sensor.e_redes_meter_my_power` | Average power over the most recent 15-minute interval (derived from that interval's energy). | W |
+| Daily Energy | `sensor.e_redes_meter_my_daily_energy` | Total consumption for the most recent fetched complete day. Because E-REDES publishes data with a ~24h delay, this reflects the previous day as of the last fetch. The `data_date` attribute shows which day the value covers. This entity also carries the imported long-term statistics used by the Energy Dashboard. | kWh |
+| Power | `sensor.e_redes_meter_my_power` | Average power over the most recent fetched 15-minute interval (derived from that interval's energy). The `data_date` and `reading_timestamp` attributes show how fresh it is. | W |
 
 ## Installation
 
@@ -61,14 +61,19 @@ This integration requires a session token from the E-REDES portal. Due to CAPTCH
    - **Access Token (aat)**: The value of the `aat` cookie from your browser (the full Cookie header is also accepted)
    - **CPE Code**: Your electricity meter CPE code (e.g., `PT0002000012345678AB`)
 
-### Token Expiration
+### Token Expiration and Refresh
 
-The token will expire after some time (typically when you log out or after extended inactivity). When this happens:
+The `aat` access token has a hard expiry of about 91 minutes and cannot be renewed automatically: the E-REDES login is protected by reCAPTCHA. The integration therefore does not poll hourly.
 
-1. Home Assistant will show a re-authentication notification
-2. Log into the E-REDES portal again
-3. Copy the new `aat` cookie value
-4. Enter it in the re-authentication form
+It fetches consumption data when the integration is set up, when Home Assistant restarts, and after a fresh token is entered. Each fetch resumes the historical import from the last imported hour, so days missed while the token was expired are backfilled. Sensors keep their last fetched values and show the date they cover (`data_date` attribute).
+
+Home Assistant prompts you to re-authenticate only when the newest imported reading is more than 7 days old and the token is expired or rejected. To renew the token then:
+
+1. Log into [balcaodigital.e-redes.pt](https://balcaodigital.e-redes.pt)
+2. Open browser developer tools (F12)
+3. Go to **Application** > **Cookies** > `https://balcaodigital.e-redes.pt`
+4. Copy the new `aat` cookie value
+5. Enter it in the re-authentication form (or **Reconfigure** on the integration)
 
 ## Energy Dashboard Setup
 
@@ -82,17 +87,18 @@ Dashboard:
 2. Under "Grid consumption", click **Add consumption**
 3. Select **E-REDES Energy (`<CPE suffix>`)**
 
-> The **Daily Energy** sensor is a live, at-a-glance entity for yesterday's total; the
-> hourly history that feeds the Energy Dashboard is the `eredes:energy_…` statistic
-> above.
+> The **Daily Energy** sensor is an at-a-glance entity for the most recent fetched
+> day; the hourly history that feeds the Energy Dashboard is the `eredes:energy_…`
+> statistic above. Each token renewal backfills any missed days.
 
 ## Known Limitations
 
 | Limitation | Description |
 |------------|-------------|
 | Manual token | Due to CAPTCHA, tokens must be obtained manually from browser |
-| Token expiry | Token expires and requires periodic manual refresh |
+| Token expiry | Token expires after about 91 minutes and cannot be refreshed automatically; renew it when you want updated data. Sensors keep the last values and the integration backfills missed days |
 | Data delay | E-REDES publishes consumption with roughly a 24h delay, so sensors reflect the previous day rather than real-time |
+| Refresh model | The integration does not poll: data updates on setup, restart, and token renewal, not continuously |
 | Resolution | Data is provided in 15-minute intervals only |
 | Real-time | For real-time monitoring, use a dedicated energy monitor (e.g., Shelly) |
 
@@ -105,6 +111,8 @@ If you see a token error:
 1. Obtain a fresh token by logging into [balcaodigital.e-redes.pt](https://balcaodigital.e-redes.pt)
 2. Copy the new `aat` cookie value
 3. Reconfigure or re-authenticate the integration
+
+A successful renewal reloads the entry and backfills any missed consumption data.
 
 ### No Data
 

@@ -15,7 +15,7 @@
       },
       "reauth_confirm": {
         "title": "Re-autenticar com E-REDES",
-        "description": "A sua sessao E-REDES expirou. Por favor introduza um novo token para o CPE {cpe}.\n\nPara obter o token:\n1. Aceda a {setup_url}\n2. Abra as ferramentas de desenvolvimento (F12)\n3. Va a Application > Cookies\n4. Copie o valor do cookie 'aat'",
+        "description": "A informacao de consumo guardada da E-REDES tem mais de {stale_days} dias e o token de acesso ja nao pode ser usado. Introduza um novo para o CPE {cpe}.\n\nO token expira ao fim de cerca de 91 minutos e nao pode ser renovado automaticamente; a integracao so consulta ao configurar, ao reiniciar ou apos uma renovacao, e importa os dias em falta.\n\nPara obter o token:\n1. Aceda a {setup_url}\n2. Abra as ferramentas de desenvolvimento (F12)\n3. Va a Application > Cookies\n4. Copie o valor do cookie 'aat'",
         "data": {
           "access_token": "Token AAT"
         }

@@ -13,7 +13,13 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_ACCESS_TOKEN, CONF_CPE, DOMAIN, TOKEN_EXPIRY_MARGIN_SECONDS
+from .const import (
+    CONF_ACCESS_TOKEN,
+    CONF_CPE,
+    DOMAIN,
+    STALE_DATA_DAYS,
+    TOKEN_EXPIRY_MARGIN_SECONDS,
+)
 from .eredes_api import (
     ConsumptionData,
     ERedesAuthenticationError,
@@ -63,6 +69,7 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
 
         session = async_get_clientsession(hass)
         self._client = ERedesClient(session, str(entry.data[CONF_ACCESS_TOKEN]))
+        self._token_rejected = False
         self._store = Store[dict[str, Any]](
             hass,
             STORAGE_VERSION,
@@ -103,6 +110,33 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
         return expires <= dt_util.utcnow() + timedelta(
             seconds=TOKEN_EXPIRY_MARGIN_SECONDS
         )
+
+    @property
+    def token_rejected(self) -> bool:
+        """Whether E-REDES rejected the token on the last fetch attempt."""
+        return self._token_rejected
+
+    @property
+    def token_unusable(self) -> bool:
+        """Whether the token is expired locally or rejected by E-REDES."""
+        return self._token_rejected or self.token_expired
+
+    @property
+    def latest_reading_at(self) -> datetime | None:
+        """Timestamp of the newest reading currently held."""
+        if self.data is None or self.data.last_reading is None:
+            return None
+        return self.data.last_reading.timestamp
+
+    @property
+    def should_request_reauth(self) -> bool:
+        """Prompt only when the token is unusable and the data is stale."""
+        if not self.token_unusable:
+            return False
+        latest = self.latest_reading_at
+        if latest is None:
+            return True
+        return dt_util.utcnow() - latest > timedelta(days=STALE_DATA_DAYS)
 
     async def async_restore_last_data(self) -> None:
         """Restore the last successful fetch from local storage."""
@@ -199,13 +233,22 @@ class ERedesCoordinator(DataUpdateCoordinator[ERedesCoordinatorData]):
                 last_update=now,
                 data_day=yesterday_start.date(),
             )
+            self._token_rejected = False
             await self._async_save_data(data)
             return data
 
         except ERedesAuthenticationError as err:
-            raise ConfigEntryAuthFailed(
-                "Authentication failed - please update your access token"
-            ) from err
+            self._token_rejected = True
+            if self.should_request_reauth or self.data is None:
+                raise ConfigEntryAuthFailed(
+                    "Authentication failed - please update your access token"
+                ) from err
+            _LOGGER.warning(
+                "E-REDES rejected the access token; keeping stored data until "
+                "it is more than %s days old",
+                STALE_DATA_DAYS,
+            )
+            return self.data
         except ERedesConnectionError as err:
             raise UpdateFailed(f"Error communicating with E-REDES: {err}") from err
         except ERedesError as err:

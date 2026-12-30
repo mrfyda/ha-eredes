@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import json
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.eredes.const import CONF_ACCESS_TOKEN, CONF_CPE, DOMAIN
@@ -16,6 +18,7 @@ from custom_components.eredes.coordinator import (
     ERedesCoordinator,
     ERedesCoordinatorData,
 )
+from custom_components.eredes.eredes_api.exceptions import ERedesAuthenticationError
 from custom_components.eredes.eredes_api.models import (
     ConsumptionData,
     ConsumptionReading,
@@ -159,3 +162,104 @@ async def test_energy_sensor_uses_data_day_for_last_reset(
     assert power.extra_state_attributes["reading_timestamp"] == (
         "2026-01-05T23:45:00+00:00"
     )
+
+
+def _data_with_reading(age_days: float | None) -> ERedesCoordinatorData:
+    last_reading = (
+        ConsumptionReading(
+            timestamp=datetime.now(UTC) - timedelta(days=age_days),
+            value_wh=200.0,
+        )
+        if age_days is not None
+        else None
+    )
+    return ERedesCoordinatorData(
+        consumption=None,
+        today_kwh=5.0,
+        current_power_w=400.0,
+        last_reading=last_reading,
+        last_update=datetime.now(UTC),
+        data_day=date(2026, 1, 5),
+    )
+
+
+@pytest.mark.parametrize(
+    ("expired", "age_days", "expected"),
+    [
+        pytest.param(True, 8, True, id="expired-stale"),
+        pytest.param(True, 6, False, id="expired-fresh"),
+        pytest.param(False, 8, False, id="valid-stale-token"),
+        pytest.param(True, None, True, id="expired-no-readings"),
+        pytest.param(False, None, False, id="valid-no-readings"),
+    ],
+)
+async def test_should_request_reauth_threshold(
+    hass: HomeAssistant,
+    expired: bool,
+    age_days: float | None,
+    expected: bool,
+) -> None:
+    token = _jwt(exp=int(time.time()) + (3600 if not expired else -60))
+    entry = _entry(hass, token)
+    client = _mock_client(int(time.time()) + (3600 if not expired else -60))
+    with patch(
+        "custom_components.eredes.coordinator.ERedesClient", return_value=client
+    ):
+        coordinator = ERedesCoordinator(hass, entry)
+    coordinator.data = _data_with_reading(age_days)
+
+    assert coordinator.should_request_reauth is expected
+
+
+async def test_rejected_token_keeps_fresh_data(hass: HomeAssistant) -> None:
+    token = _jwt(exp=int(time.time()) + 3600)
+    entry = _entry(hass, token)
+    client = _mock_client(int(time.time()) + 3600)
+    client.get_consumption = AsyncMock(
+        side_effect=ERedesAuthenticationError("rejected")
+    )
+    with patch(
+        "custom_components.eredes.coordinator.ERedesClient", return_value=client
+    ):
+        coordinator = ERedesCoordinator(hass, entry)
+
+    coordinator.data = _data_with_reading(1)
+    await coordinator.async_refresh()
+
+    assert coordinator.token_unusable is True
+    assert coordinator.data is not None
+    assert coordinator.data.today_kwh == 5.0
+    assert coordinator.should_request_reauth is False
+
+
+async def test_rejected_token_with_stale_data_raises(hass: HomeAssistant) -> None:
+    token = _jwt(exp=int(time.time()) + 3600)
+    entry = _entry(hass, token)
+    client = _mock_client(int(time.time()) + 3600)
+    client.get_consumption = AsyncMock(
+        side_effect=ERedesAuthenticationError("rejected")
+    )
+    with patch(
+        "custom_components.eredes.coordinator.ERedesClient", return_value=client
+    ):
+        coordinator = ERedesCoordinator(hass, entry)
+
+    coordinator.data = _data_with_reading(8)
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+
+async def test_rejected_token_without_data_raises(hass: HomeAssistant) -> None:
+    token = _jwt(exp=int(time.time()) + 3600)
+    entry = _entry(hass, token)
+    client = _mock_client(int(time.time()) + 3600)
+    client.get_consumption = AsyncMock(
+        side_effect=ERedesAuthenticationError("rejected")
+    )
+    with patch(
+        "custom_components.eredes.coordinator.ERedesClient", return_value=client
+    ):
+        coordinator = ERedesCoordinator(hass, entry)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
