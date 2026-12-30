@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -61,3 +63,55 @@ async def test_migrate_from_future_version_fails(hass: HomeAssistant) -> None:
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is False
+
+
+async def test_unload_cancels_historical_import(hass: HomeAssistant) -> None:
+    """A reload/unload cancels an in-flight historical import."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ACCESS_TOKEN: TOKEN, CONF_CPE: CPE},
+        unique_id=CPE,
+    )
+    entry.add_to_hass(hass)
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_import(_hass: HomeAssistant, _coordinator: object) -> None:
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    class FakeCoordinator:
+        def __init__(self, _hass: HomeAssistant, _entry: object) -> None:
+            self.cpe = CPE
+            self.client = MagicMock()
+
+        async def async_config_entry_first_refresh(self) -> None:
+            return None
+
+    with (
+        patch("custom_components.eredes.ERedesCoordinator", FakeCoordinator),
+        patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "custom_components.eredes.historical.async_import_historical_data",
+            side_effect=slow_import,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await started.wait()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+    assert cancelled.is_set()

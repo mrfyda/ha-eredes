@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import aiohttp
@@ -14,6 +15,7 @@ from custom_components.eredes.eredes_api.client import ERedesClient
 from custom_components.eredes.eredes_api.exceptions import (
     ERedesAuthenticationError,
     ERedesConnectionError,
+    ERedesError,
 )
 
 # A representative JWT-shaped token (base64url segments joined by dots).
@@ -113,13 +115,19 @@ def test_token_claims_returns_none_for_non_jwt(access_token: str) -> None:
 
 
 def _session_answering(
-    status: int | None = None, *, delay: float = 0, error: Exception | None = None
+    status: int | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    json_body: dict | None = None,
+    delay: float = 0,
+    error: Exception | None = None,
 ) -> MagicMock:
     """A ClientSession whose post() answers with ``status`` after ``delay`` s."""
 
     class _Response:
         def __init__(self) -> None:
             self.status = status
+            self.headers = headers or {}
 
         async def __aenter__(self) -> _Response:
             if delay:
@@ -130,6 +138,9 @@ def _session_answering(
 
         async def __aexit__(self, *_: object) -> None:
             return None
+
+        async def json(self) -> dict | None:
+            return json_body
 
     session = MagicMock()
     session.post = MagicMock(side_effect=lambda *_a, **_k: _Response())
@@ -185,3 +196,48 @@ async def test_check_token_connection_problems(session: MagicMock) -> None:
     """Network errors and unexpected statuses are connection errors."""
     with pytest.raises(ERedesConnectionError):
         await ERedesClient(session, "aat=token").check_token("PT0000000000000000XX")
+
+
+async def test_check_token_403_recaptcha_is_temporary() -> None:
+    """A bot-gate 403 says nothing about the token, so it is retryable."""
+    session = _session_answering(403, headers={"recaptcha": "true"})
+    with pytest.raises(ERedesConnectionError):
+        await ERedesClient(session, "aat=token").check_token("PT0000000000000000XX")
+
+
+async def test_get_consumption_401_is_auth_error() -> None:
+    client = ERedesClient(_session_answering(401), "aat=token")
+    with pytest.raises(ERedesAuthenticationError):
+        await client.get_consumption("CPE", datetime.now(), datetime.now())
+
+
+async def test_get_consumption_403_recaptcha_is_temporary() -> None:
+    session = _session_answering(403, headers={"recaptcha": "true"})
+    client = ERedesClient(session, "aat=token")
+    with pytest.raises(ERedesConnectionError):
+        await client.get_consumption("CPE", datetime.now(), datetime.now())
+
+
+async def test_get_consumption_403_without_recaptcha_is_auth_error() -> None:
+    client = ERedesClient(_session_answering(403), "aat=token")
+    with pytest.raises(ERedesAuthenticationError):
+        await client.get_consumption("CPE", datetime.now(), datetime.now())
+
+
+async def test_get_consumption_unsuccessful_body_is_an_error() -> None:
+    session = _session_answering(200, json_body={"Body": {"Success": False}})
+    client = ERedesClient(session, "aat=token")
+    with pytest.raises(ERedesError):
+        await client.get_consumption("CPE", datetime.now(), datetime.now())
+
+
+async def test_validate_token_returns_false_on_auth_error() -> None:
+    client = ERedesClient(_session_answering(401), "aat=token")
+    assert await client.validate_token("CPE") is False
+
+
+async def test_validate_token_propagates_connection_errors() -> None:
+    session = _session_answering(error=aiohttp.ClientConnectionError("down"))
+    client = ERedesClient(session, "aat=token")
+    with pytest.raises(ERedesConnectionError):
+        await client.validate_token("CPE")

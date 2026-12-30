@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from homeassistant.components.recorder.statistics import valid_statistic_id
 
-from custom_components.eredes.eredes_api.models import ConsumptionReading
+from custom_components.eredes.eredes_api.exceptions import ERedesError
+from custom_components.eredes.eredes_api.models import (
+    ConsumptionData,
+    ConsumptionReading,
+)
 from custom_components.eredes.historical import (
     _aggregate_to_hourly_statistics,
+    _drop_incomplete_trailing_hour,
+    async_import_historical_data,
     statistic_id,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 CPE = "PT0002000012345678AB"
 
@@ -75,3 +87,77 @@ def test_aggregate_skips_hours_at_or_before_cutoff() -> None:
     # Only hour 2 survives; its sum continues from the seed.
     assert [s["start"] for s in stats] == [datetime(2026, 1, 1, 2, tzinfo=UTC)]
     assert stats[0]["sum"] == 6.0
+
+
+def test_drop_incomplete_trailing_hour() -> None:
+    """The newest hour is only saved once it has all four readings."""
+    readings = [
+        _reading(0, 0, 1000.0),
+        _reading(0, 15, 1000.0),
+        _reading(0, 30, 1000.0),
+        _reading(0, 45, 1000.0),
+        _reading(1, 0, 1000.0),
+        _reading(1, 15, 1000.0),
+        _reading(1, 30, 1000.0),
+    ]
+
+    kept = _drop_incomplete_trailing_hour(readings, None)
+
+    assert {r.timestamp.hour for r in kept} == {0}
+    assert len(kept) == 4
+
+
+def test_drop_incomplete_trailing_hour_keeps_complete_hour() -> None:
+    readings = [
+        _reading(0, 0, 1000.0),
+        _reading(0, 15, 1000.0),
+        _reading(0, 30, 1000.0),
+        _reading(0, 45, 1000.0),
+    ]
+
+    assert _drop_incomplete_trailing_hour(readings, None) == readings
+
+
+async def test_import_stops_at_first_failed_chunk(hass: HomeAssistant) -> None:
+    """A failed chunk ends the import; later chunks are not saved past the gap."""
+    calls: list[tuple[datetime, datetime]] = []
+
+    async def fetch(cpe: str, start: datetime, end: datetime) -> ConsumptionData:
+        calls.append((start, end))
+        if len(calls) == 2:
+            raise ERedesError("chunk failed")
+        hour = (start + timedelta(days=1)).replace(
+            minute=0, second=0, microsecond=0, tzinfo=UTC
+        )
+        readings = [
+            ConsumptionReading(
+                timestamp=hour + timedelta(minutes=15 * i), value_wh=250.0
+            )
+            for i in range(4)
+        ]
+        return ConsumptionData(
+            cpe=cpe, readings=readings, start_date=start, end_date=end
+        )
+
+    coordinator = MagicMock()
+    coordinator.cpe = CPE
+    coordinator.client.get_consumption = AsyncMock(side_effect=fetch)
+    recorder = MagicMock()
+    recorder.async_add_executor_job = AsyncMock(return_value={})
+
+    with (
+        patch(
+            "custom_components.eredes.historical.get_instance",
+            return_value=recorder,
+        ),
+        patch(
+            "custom_components.eredes.historical.async_add_external_statistics"
+        ) as add_stats,
+    ):
+        await async_import_historical_data(hass, coordinator)
+
+    assert len(calls) == 2
+    add_stats.assert_called_once()
+    stats = add_stats.call_args.args[2]
+    assert len(stats) == 1
+    assert stats[0]["state"] == pytest.approx(1.0)

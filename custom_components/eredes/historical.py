@@ -39,6 +39,10 @@ TOTAL_HISTORY_DAYS = 365  # 1 year
 # then drops everything up to and including that hour, so nothing is re-counted.
 REFETCH_BUFFER_DAYS = 2
 
+# A complete 15-minute load-curve hour has four readings. A trailing hour with
+# fewer is still being published; saving it would make the next import skip it.
+READINGS_PER_HOUR = 4
+
 
 def statistic_id(cpe: str) -> str:
     """Return the external long-term-statistics id for a CPE's energy history.
@@ -124,6 +128,7 @@ async def async_import_historical_data(
                 current_end.isoformat(),
                 ex,
             )
+            break
 
         current_start = current_end
 
@@ -133,10 +138,11 @@ async def async_import_historical_data(
 
     # Sort readings by timestamp
     all_readings.sort(key=lambda r: r.timestamp)
+    readings = _drop_incomplete_trailing_hour(all_readings, after)
 
     # Aggregate to hourly statistics, continuing the cumulative sum from the
     # last import and skipping hours already stored.
-    statistics = _aggregate_to_hourly_statistics(all_readings, initial_sum, after)
+    statistics = _aggregate_to_hourly_statistics(readings, initial_sum, after)
 
     if not statistics:
         _LOGGER.debug("No statistics generated from %d readings", len(all_readings))
@@ -163,6 +169,41 @@ async def async_import_historical_data(
         )
     except Exception:
         _LOGGER.exception("Failed to add external statistics for %s", stat_id)
+
+
+def _drop_incomplete_trailing_hour(
+    readings: list[ConsumptionReading],
+    after: datetime | None,
+) -> list[ConsumptionReading]:
+    """Drop the newest hour if it does not have all four readings.
+
+    A later import resumes after the last stored hour and would never fetch
+    the missing rest of a saved partial hour. Once the hour is complete (or a
+    newer hour appears after it), it is saved normally.
+    """
+    fresh = [
+        r
+        for r in readings
+        if after is None
+        or r.timestamp.replace(minute=0, second=0, microsecond=0) > after
+    ]
+    if not fresh:
+        return readings
+    last_hour = max(
+        r.timestamp.replace(minute=0, second=0, microsecond=0) for r in fresh
+    )
+    distinct = {
+        r.timestamp
+        for r in fresh
+        if r.timestamp.replace(minute=0, second=0, microsecond=0) == last_hour
+    }
+    if len(distinct) >= READINGS_PER_HOUR:
+        return readings
+    return [
+        r
+        for r in readings
+        if r.timestamp.replace(minute=0, second=0, microsecond=0) != last_hour
+    ]
 
 
 def _aggregate_to_hourly_statistics(

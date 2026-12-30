@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from custom_components.eredes.eredes_api.client import ERedesClient
+from custom_components.eredes.eredes_api.exceptions import ERedesError
 
 START = datetime(2026, 1, 1)
 END = datetime(2026, 1, 6)
@@ -241,9 +242,10 @@ def test_fall_back_duplicates_resolve_to_distinct_instants() -> None:
     assert len({r.timestamp for r in readings}) == 4
 
 
-def test_unparseable_timestamp_is_skipped() -> None:
-    """A reading whose timestamp can't be parsed is dropped, not crashed on."""
-    assert _parse(_response([_curve(timestamp="05/01/2026 00:15")])) == []
+def test_unparseable_timestamp_fails_the_chunk() -> None:
+    """A malformed timestamp fails the chunk instead of silently dropping data."""
+    with pytest.raises(ERedesError):
+        _parse(_response([_curve(timestamp="05/01/2026 00:15")]))
 
 
 def test_readings_are_sorted_by_timestamp() -> None:
@@ -268,9 +270,10 @@ def test_readings_are_sorted_by_timestamp() -> None:
 # --- envelope ----------------------------------------------------------------
 
 
-def test_unsuccessful_response_yields_no_readings() -> None:
-    """``Success: false`` is not parsed for data."""
-    assert _parse(_response([_curve()], success=False)) == []
+def test_unsuccessful_response_fails_the_chunk() -> None:
+    """``Success: false`` is a failure, not an empty day."""
+    with pytest.raises(ERedesError):
+        _parse(_response([_curve()], success=False))
 
 
 def test_empty_result_yields_no_readings() -> None:

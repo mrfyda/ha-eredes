@@ -50,8 +50,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ERedesConfigEntry) -> bo
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Schedule historical data import (runs in background)
-    hass.async_create_task(
+    # Schedule historical data import (runs in background, cancelled on unload)
+    entry.async_create_background_task(
+        hass,
         _async_import_historical_data(hass, entry, coordinator),
         name="eredes_historical_import",
     )

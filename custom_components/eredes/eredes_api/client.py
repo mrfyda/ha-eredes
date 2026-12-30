@@ -157,11 +157,18 @@ class ERedesClient:
                     API_URL, json=payload, headers=self._get_headers()
                 ) as response:
                     status = response.status
+                    recaptcha = bool(response.headers.get("recaptcha"))
         except TimeoutError:
             return
         except aiohttp.ClientError as ex:
             raise ERedesConnectionError(f"Failed to reach E-Redes: {ex}") from ex
-        if status in (401, 403):
+        if status == 401:
+            raise ERedesAuthenticationError("Token rejected by E-Redes")
+        if status == 403:
+            if recaptcha:
+                raise ERedesConnectionError(
+                    "E-Redes presented a bot challenge; try again later"
+                )
             raise ERedesAuthenticationError("Token rejected by E-Redes")
         if status == 200:
             return
@@ -212,6 +219,8 @@ class ERedesClient:
             return True
         except ERedesAuthenticationError:
             return False
+        except ERedesConnectionError:
+            raise
         except ERedesError:
             # Other errors mean the token is valid but something else failed
             return True
@@ -278,6 +287,10 @@ class ERedesClient:
                     )
 
                 if response.status == 403:
+                    if response.headers.get("recaptcha"):
+                        raise ERedesConnectionError(
+                            "E-Redes presented a bot challenge; try again later"
+                        )
                     raise ERedesAuthenticationError("Access denied - invalid token")
 
                 if response.status != 200:
@@ -342,9 +355,7 @@ class ERedesClient:
             body = data.get("Body", {})
             if not body.get("Success", False):
                 _LOGGER.warning("API returned unsuccessful response")
-                return ConsumptionData(
-                    cpe=cpe, readings=[], start_date=start_date, end_date=end_date
-                )
+                raise ERedesError("API returned unsuccessful response")
 
             result = body.get("Result", {})
             devices = result.get("utilitiesDevices", [])
@@ -371,14 +382,16 @@ class ERedesClient:
                         if timestamp_str and value is not None:
                             # Naive Lisbon wall clock — the trailing Z is a lie
                             timestamp = self._parse_timestamp(timestamp_str)
-                            if timestamp:
-                                # Value is in kWh, convert to Wh for internal use
-                                values_wh.append(
-                                    float(value) * 1000
-                                    if unit == "kwh"
-                                    else float(value)
+                            if timestamp is None:
+                                raise ERedesError(
+                                    "Unparseable load curve timestamp: "
+                                    f"{timestamp_str!r}"
                                 )
-                                local_timestamps.append(timestamp)
+                            # Value is in kWh, convert to Wh for internal use
+                            values_wh.append(
+                                float(value) * 1000 if unit == "kwh" else float(value)
+                            )
+                            local_timestamps.append(timestamp)
 
                     readings.extend(
                         ConsumptionReading(timestamp=timestamp, value_wh=value_wh)
@@ -387,8 +400,11 @@ class ERedesClient:
                         )
                     )
 
-        except (KeyError, TypeError, ValueError) as ex:
+        except ERedesError:
+            raise
+        except (AttributeError, KeyError, TypeError, ValueError) as ex:
             _LOGGER.exception("Error parsing consumption response: %s", ex)
+            raise ERedesError(f"Error parsing consumption response: {ex}") from ex
 
         # Sort readings by timestamp
         readings.sort(key=lambda r: r.timestamp)
