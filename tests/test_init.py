@@ -18,6 +18,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.eredes import async_migrate_entry
 from custom_components.eredes.const import CONF_ACCESS_TOKEN, CONF_CPE, DOMAIN
+from custom_components.eredes.eredes_api.exceptions import ERedesAuthenticationError
 from custom_components.eredes.eredes_api.models import ConsumptionData
 
 if TYPE_CHECKING:
@@ -95,6 +96,7 @@ async def test_unload_cancels_historical_import(hass: HomeAssistant) -> None:
 
     class FakeCoordinator:
         token_expired = False
+        token_unusable = False
         should_request_reauth = False
 
         def __init__(self, _hass: HomeAssistant, _entry: object) -> None:
@@ -373,3 +375,126 @@ async def test_reauth_clears_prompt_after_renewal(hass: HomeAssistant) -> None:
 
     assert entry.data[CONF_ACCESS_TOKEN] == fresh
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_rejected_token_with_fresh_data_skips_import_and_reauth(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    """A rejected token with fresh stored data keeps serving and does not prompt."""
+    fresh_token = _fresh_token()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ACCESS_TOKEN: fresh_token, CONF_CPE: CPE},
+        unique_id=CPE,
+    )
+    entry.add_to_hass(hass)
+
+    now = datetime.now(UTC)
+    reading_at = now - timedelta(days=1)
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1,
+        "data": {
+            "today_kwh": 5.0,
+            "current_power_w": 400.0,
+            "last_update": now.isoformat(),
+            "data_day": reading_at.date().isoformat(),
+            "last_reading": {
+                "timestamp": reading_at.isoformat(),
+                "value_wh": 100.0,
+            },
+        },
+    }
+    client = MagicMock()
+    client.token_claims.return_value = {
+        "iss": "msauth-jwt",
+        "exp": int(time.time()) + 3600,
+    }
+    client.get_consumption = AsyncMock(
+        side_effect=ERedesAuthenticationError("rejected")
+    )
+
+    with (
+        patch(
+            "custom_components.eredes.coordinator.ERedesClient",
+            return_value=client,
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "custom_components.eredes.historical.async_import_historical_data",
+            AsyncMock(),
+        ) as import_history,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    import_history.assert_not_awaited()
+    assert not any(
+        flow["context"].get("source") == "reauth"
+        for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    )
+
+
+async def test_sensor_platform_restores_stored_values_with_expired_token(
+    hass: HomeAssistant, hass_storage: dict
+) -> None:
+    """The real sensor platform exposes restored data when the token is dead."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ACCESS_TOKEN: _expired_token(), CONF_CPE: CPE},
+        unique_id=CPE,
+        title=f"E-REDES ({CPE[-8:]})",
+    )
+    entry.add_to_hass(hass)
+
+    now = datetime.now(UTC)
+    reading_at = now - timedelta(days=1)
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1,
+        "data": {
+            "today_kwh": 5.0,
+            "current_power_w": 400.0,
+            "last_update": now.isoformat(),
+            "data_day": reading_at.date().isoformat(),
+            "last_reading": {
+                "timestamp": reading_at.isoformat(),
+                "value_wh": 100.0,
+            },
+        },
+    }
+    client = MagicMock()
+    client.token_claims.return_value = {
+        "iss": "msauth-jwt",
+        "exp": int(time.time()) - 3600,
+    }
+
+    with patch(
+        "custom_components.eredes.coordinator.ERedesClient",
+        return_value=client,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    states = [
+        s for s in hass.states.async_all("sensor") if s.attributes.get("cpe") == CPE
+    ]
+    by_name = {s.attributes.get("friendly_name"): s for s in states}
+    energy = by_name[f"E-REDES Meter {CPE[-8:]} Daily Energy"]
+    power = by_name[f"E-REDES Meter {CPE[-8:]} Power"]
+
+    assert float(energy.state) == 5.0
+    assert energy.attributes["data_date"] == reading_at.date().isoformat()
+    assert (
+        energy.attributes["last_reset"]
+        == f"{reading_at.date().isoformat()}T00:00:00+00:00"
+    )
+    assert float(power.state) == 400.0
+    assert power.attributes["reading_timestamp"] == reading_at.isoformat()

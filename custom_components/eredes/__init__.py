@@ -58,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ERedesConfigEntry) -> bo
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Schedule historical data import (runs in background, cancelled on unload)
-    if not coordinator.token_expired:
+    if not coordinator.token_unusable:
         entry.async_create_background_task(
             hass,
             _async_import_historical_data(hass, entry, coordinator),
