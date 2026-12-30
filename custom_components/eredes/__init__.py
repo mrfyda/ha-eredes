@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import CONF_ACCESS_TOKEN, LEGACY_TOKEN_KEYS
 from .coordinator import ERedesCoordinator
@@ -62,6 +64,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ERedesConfigEntry) -> bo
             _async_import_historical_data(hass, entry, coordinator),
             name="eredes_historical_import",
         )
+
+    async def _async_check_reauth(_now: datetime) -> None:
+        if coordinator.should_request_reauth:
+            entry.async_start_reauth(hass)
+
+    if coordinator.should_request_reauth:
+        entry.async_start_reauth(hass)
+    entry.async_on_unload(
+        async_track_time_interval(
+            hass,
+            _async_check_reauth,
+            timedelta(days=1),
+            name="eredes_reauth_check",
+        )
+    )
 
     return True
 

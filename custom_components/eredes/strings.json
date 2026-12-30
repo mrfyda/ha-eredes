@@ -15,7 +15,7 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate with E-REDES",
-        "description": "Your E-REDES access token has expired. Please enter a new one for CPE {cpe}.\n\nTo get your access token:\n1. Log into {setup_url}\n2. Open browser dev tools (F12)\n3. Go to Application > Cookies > {setup_url}\n4. Copy the value of the 'aat' cookie",
+        "description": "The stored E-REDES consumption data is more than {stale_days} days old and the access token can no longer be used. Please enter a new one for CPE {cpe}.\n\nThe token expires after about 91 minutes and cannot be refreshed automatically; the integration fetches only on setup, restart, or token renewal, and backfills the days missed.\n\nTo get your access token:\n1. Log in at {setup_url}\n2. Open browser dev tools (F12)\n3. Go to Application > Cookies > {setup_url}\n4. Copy the value of the 'aat' cookie",
         "data": {
           "access_token": "Access Token (aat)"
         }

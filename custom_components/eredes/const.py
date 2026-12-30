@@ -28,6 +28,10 @@ SENSOR_POWER: Final = "power"
 # asks E-Redes about the token separately.
 TOKEN_EXPIRY_MARGIN_SECONDS: Final = 60
 
+# Ask for a fresh token only when the stored data is older than this and the
+# token is expired or rejected; the token itself dies after 91 minutes.
+STALE_DATA_DAYS: Final = 7
+
 # The aat is minted by E-Redes' own auth service, not Microsoft Entra: a freshly
 # pasted token decodes with `iss: msauth-jwt` and `roles: [RESIDENTIAL]`
 # (docs/adr/0001-manual-token-paste-auth.md). A renewed token carries the same

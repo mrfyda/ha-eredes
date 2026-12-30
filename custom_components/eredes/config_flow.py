@@ -21,6 +21,7 @@ from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CPE,
     DOMAIN,
+    STALE_DATA_DAYS,
     TOKEN_EXPIRY_MARGIN_SECONDS,
     TOKEN_ISSUER,
 )
@@ -124,6 +125,7 @@ class ERedesConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "cpe": self._reauth_entry.data[CONF_CPE] if self._reauth_entry else "",
                 "setup_url": BASE_URL,
+                "stale_days": str(STALE_DATA_DAYS),
             },
         )
 
