@@ -37,9 +37,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ERedesConfigEntry) -> bo
     """Set up E-REDES from a config entry."""
     _LOGGER.debug("Setting up E-REDES integration")
     coordinator = ERedesCoordinator(hass, entry)
+    await coordinator.async_restore_last_data()
 
-    # Fetch initial data
-    await coordinator.async_config_entry_first_refresh()
+    # The token expires after 91 minutes; on restart it is usually dead. Keep
+    # serving the stored values rather than making a guaranteed-failing call.
+    if coordinator.token_expired:
+        _LOGGER.debug("Access token expired; skipping E-REDES fetch")
+    else:
+        await coordinator.async_config_entry_first_refresh()
 
     # Store runtime data
     entry.runtime_data = ERedesData(
@@ -51,11 +56,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ERedesConfigEntry) -> bo
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Schedule historical data import (runs in background, cancelled on unload)
-    entry.async_create_background_task(
-        hass,
-        _async_import_historical_data(hass, entry, coordinator),
-        name="eredes_historical_import",
-    )
+    if not coordinator.token_expired:
+        entry.async_create_background_task(
+            hass,
+            _async_import_historical_data(hass, entry, coordinator),
+            name="eredes_historical_import",
+        )
 
     return True
 

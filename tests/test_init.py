@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import time
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -86,9 +89,14 @@ async def test_unload_cancels_historical_import(hass: HomeAssistant) -> None:
             raise
 
     class FakeCoordinator:
+        token_expired = False
+
         def __init__(self, _hass: HomeAssistant, _entry: object) -> None:
             self.cpe = CPE
             self.client = MagicMock()
+
+        async def async_restore_last_data(self) -> None:
+            return None
 
         async def async_config_entry_first_refresh(self) -> None:
             return None
@@ -115,3 +123,51 @@ async def test_unload_cancels_historical_import(hass: HomeAssistant) -> None:
         assert await hass.config_entries.async_unload(entry.entry_id)
 
     assert cancelled.is_set()
+
+
+async def test_setup_with_expired_token_skips_eredes_calls(
+    hass: HomeAssistant,
+) -> None:
+    """An expired token at startup loads the entry without network calls."""
+    claims = {"iss": "msauth-jwt", "exp": int(time.time()) - 3600}
+
+    def b64(data: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+    token = f"{b64({'alg': 'HS256'})}.{b64(claims)}.sig"
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ACCESS_TOKEN: token, CONF_CPE: CPE},
+        unique_id=CPE,
+    )
+    entry.add_to_hass(hass)
+
+    client = MagicMock()
+    client.token_claims.return_value = claims
+    client.get_consumption = AsyncMock()
+
+    with (
+        patch(
+            "custom_components.eredes.coordinator.ERedesClient",
+            return_value=client,
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_forward_entry_setups",
+            AsyncMock(return_value=True),
+        ),
+        patch.object(
+            hass.config_entries,
+            "async_unload_platforms",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "custom_components.eredes.historical.async_import_historical_data",
+            AsyncMock(),
+        ) as import_history,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    client.get_consumption.assert_not_awaited()
+    import_history.assert_not_awaited()
